@@ -31,6 +31,7 @@ mod varint;
 pub use projection::Projection;
 
 use std::collections::{HashMap, HashSet};
+use std::convert::Infallible;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Bound;
 use std::path::Path;
@@ -39,7 +40,9 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use heed::types::Bytes;
-use heed::{Database, Env, EnvFlags, EnvOpenOptions, PutFlags, RoTxn, RwTxn, WithTls};
+use heed::{
+    CommitOrAbort, Database, Env, EnvFlags, EnvOpenOptions, PutFlags, RoTxn, RwTxn, WithTls,
+};
 
 /// Position in the graph log. IDs start at 1; 0 means "none" (or "the graph itself"
 /// when used as a property parent).
@@ -220,7 +223,7 @@ pub enum Direction {
     Both,
 }
 
-type Table = Database<Bytes, Bytes>;
+type Table = Database<'static, Bytes, Bytes>;
 
 /// All tables. Keys are [`varint`] tuples unless noted; index values are empty.
 #[derive(Debug, Clone, Copy)]
@@ -321,23 +324,52 @@ impl Tables {
     /// # Errors
     /// Fails on storage errors.
     fn create(env: &Env) -> Result<Self> {
-        let mut w = env.write_txn()?;
-        let mut table = |name| env.create_database::<Bytes, Bytes>(&mut w, Some(name));
-        let t = Self {
-            log: table("log")?,
-            scalar: table("scalar")?,
-            scalar_idx: table("scalar_idx")?,
-            node_idx: table("node_idx")?,
-            edge_idx: table("edge_idx")?,
-            prop_idx: table("prop_idx")?,
-            val_idx: table("val_idx")?,
-            src_idx: table("srcnode_idx")?,
-            tgt_idx: table("tgtnode_idx")?,
-            txnlog: table("txnlog")?,
-            kv: table("kv")?,
+        let created = env.create_databases_and_commit(env.write_txn()?, |db, w| {
+            let mut table = |name| db.create_database::<Bytes, Bytes>(w, Some(name));
+            let tables = [
+                table("log")?,
+                table("scalar")?,
+                table("scalar_idx")?,
+                table("node_idx")?,
+                table("edge_idx")?,
+                table("prop_idx")?,
+                table("val_idx")?,
+                table("srcnode_idx")?,
+                table("tgtnode_idx")?,
+                table("txnlog")?,
+                table("kv")?,
+            ];
+            Ok::<_, GraphError>(CommitOrAbort::<_, Infallible>::Commit(tables))
+        })?;
+        let [
+            log,
+            scalar,
+            scalar_idx,
+            node_idx,
+            edge_idx,
+            prop_idx,
+            val_idx,
+            src_idx,
+            tgt_idx,
+            txnlog,
+            kv,
+        ] = match created {
+            CommitOrAbort::Commit(t) => t,
+            CommitOrAbort::Abort(never) => match never {},
         };
-        w.commit()?;
-        Ok(t)
+        Ok(Self {
+            log,
+            scalar,
+            scalar_idx,
+            node_idx,
+            edge_idx,
+            prop_idx,
+            val_idx,
+            src_idx,
+            tgt_idx,
+            txnlog,
+            kv,
+        })
     }
 
     const fn all(&self) -> [Table; 11] {
@@ -1966,7 +1998,7 @@ impl<'a> Txn<'a> {
             ..
         } = self;
         match inner {
-            Inner::Ro(t) => t.commit()?,
+            Inner::Ro(t) => drop(t),
             Inner::Rw(t) => {
                 t.commit()?;
                 // Other commits only append to the log, and a projection advances over
