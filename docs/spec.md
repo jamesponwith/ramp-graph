@@ -233,7 +233,7 @@ trailer := (index | alias) '(' tests ')' {',' …}   merges tests into the refer
    | bulk edges, 1 thread | 845k/s (`edge_batch`) | LadybugDB `COPY` 330k/s on 1 thread, 610k/s on 8 | ahead, even of its 8 cores |
    | ad-hoc queries, 1 thread (projection) | scans 3 ms, 2-hop 20 ms, 3-node chain 0.27 s | LadybugDB 23 / 33 / 880 ms | ahead on every row |
    | ad-hoc queries, 8 threads | scans 1 ms, 2-hop 5 ms, 3-node chain 47 ms | LadybugDB 6 / 10 / 410 ms | ahead on every row |
-   | point lookups, 10k | 48 ms (LMDB), 52 ms (projection) | LadybugDB 79 ms on 1 thread, 45 ms on 8 | ahead at 1 thread; ours not measured at 8 |
+   | point lookups, 10k | 48 ms (LMDB), 52 ms (projection); 10 ms on 8 threads | LadybugDB 79 ms on 1 thread, 45 ms on 8 | ahead at both |
    | streaming `mquery`, full 3M-entry log | 0.15–0.57 s single-slot, 2.2 s 2-hop | upstream: Python, per-entry | ahead |
    | historical view query | 49 ms for 150k | n/a elsewhere | — |
    | deletes with cascade | 150k nodes/s | n/a measured | — |
@@ -243,7 +243,7 @@ trailer := (index | alias) '(' tests ')' {',' …}   merges tests into the refer
    | projection | 0.34 s to build, 171 MiB | LadybugDB keeps its columns on disk | — |
    | on-disk size | 299 MiB live, 238 MiB as a snapshot (`Graph::snapshot` rewrites every table in key order with `MDB_APPEND`, so pages are full; the live file's out-of-order index inserts leave them about half full) | LadybugDB 100 MiB; upstream LemonGraph 293 MiB | behind LadybugDB, ahead of upstream: a full log plus five indexes against compressed columns |
 
-   The one row behind by design is on-disk size against a columnar store: the log keeps every version for historical views, five indexes keep every lookup a seek, and LMDB does not compress. Per table on this graph (live): log 75 MiB, strings 23 + 37, node index 34, edge index 52, property index 19, adjacency 21 + 28. Everything else is ahead of what was measured here, thread for thread, except point lookups at 8 threads, which we have not measured.
+   The one row behind by design is on-disk size against a columnar store: the log keeps every version for historical views, five indexes keep every lookup a seek, and LMDB does not compress. Per table on this graph (live): log 75 MiB, strings 23 + 37, node index 34, edge index 52, property index 19, adjacency 21 + 28. Everything else is ahead of what was measured here, thread for thread.
 
    **Results.** ramp-graph measured 2026-10-08 at `902115a` (map growth, MDB_APPEND, per-txn string cache), i5-1135G7 laptop, idle (load avg 0.09). Upstream numbers are from 2026-10-07 on the same machine, built from the pinned rev on CPython 3.14 (no PyPy available). Three interleaved rounds, best of each (spread ≤3%):
 
@@ -367,7 +367,7 @@ trailer := (index | alias) '(' tests ')' {',' …}   merges tests into the refer
 
    | query (best of 5 ours, best of 3 theirs) | ramp-graph on LMDB, 1 thread | ramp-graph projection, 1 thread | 8 threads | LadybugDB, 1 thread | 8 threads |
    |---|---|---|---|---|---|
-   | 10k point lookups | 0.048s | **0.053s** | | 0.079s (one statement; 1.2s as 10k calls) | 0.045s |
+   | 10k point lookups | 0.048s | **0.053s** | **0.009s** (0.010s on LMDB) | 0.079s (one statement; 1.2s as 10k calls) | 0.045s |
    | `n(type="node3")` | 0.067s | **0.003s** | **0.001s** | 0.023s | 0.006s |
    | `n(prop2="value2")` | 0.654s | **0.003s** | **0.001s** | 0.007s | 0.003s |
    | `e(type="edge3")` | 0.070s | **0.005s** | **0.002s** | 0.111s | 0.038s |
@@ -375,7 +375,7 @@ trailer := (index | alias) '(' tests ')' {',' …}   merges tests into the refer
    | `n(type="node1")-e(type="edge2")-n()` | 0.482s | **0.045s** | **0.012s** | 0.207s | 0.117s |
    | `n(type="node1")-n()-n()` | 2.04s (400k) | **0.27s** (400k) | **0.047s** | 0.88s (800k) | 0.41s (800k) |
 
-   The projection (PRs #13, #18) takes 0.34 s to build and 171 MiB for this graph. Bold is ahead of LadybugDB at the same thread count. Reading: transactional per-object writes are ours by 25× (nodes) to 150–400× (edges); thread for thread, our transactional path also beats its bulk loader, which only pulls ahead with 8 cores (`LB_THREADS` pins it). With the projection, every query is ahead at one thread, and every scan and multi-hop query at eight. Point lookups at eight threads are unmeasured on our side; LadybugDB's 45 ms there is just under our 48 ms on one. The 3-node chain is not like for like: Cypher and LGQL count different paths. Lookups issued one call at a time cost 120 µs each through its Python API.
+   The projection (PRs #13, #18) takes 0.34 s to build and 171 MiB for this graph. Bold is ahead of LadybugDB at the same thread count. Reading: transactional per-object writes are ours by 25× (nodes) to 150–400× (edges); thread for thread, our transactional path also beats its bulk loader, which only pulls ahead with 8 cores (`LB_THREADS` pins it). With the projection, every query is ahead at one thread and at eight. The 8-thread point lookups were measured on 2026-12-31 (best of 6 ours, best of 3 theirs, interleaved, same laptop): ours splits the 10k lookups over eight threads, each in its own read txn, while LadybugDB parallelises one statement holding all 10k, its fastest form here (one call each took 2.8 s); eight separate LadybugDB connections were not tried. Its 45 ms repeated; its 1-thread time that day was 96 ms, and the table keeps the faster 79 ms. The 3-node chain is not like for like: Cypher and LGQL count different paths. Lookups issued one call at a time cost 120 µs each through its Python API.
 
    The 2-hop was the last row to fall. A chain materialises its far node; copying each edge's two endpoints into its projection row (`End`) made that read warm, and precomputing the fill order and hop types per pattern, passing fully-kept chains to the sink uncopied, and carrying edge rows through expansion took the executor from ≈250 ns to ≈125 ns per chain.
 

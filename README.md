@@ -21,7 +21,7 @@ A fast, log-structured, transactional graph database in Rust. It rewrites the NS
 | `n(type="node1")->e()->n()` | 5.479 s | 0.317 s | 17× |
 | `n(type="node1")-n()-n()` (400k paths) | 30.0 s | 2.04 s | 15× |
 
-ramp-graph is also ahead of [LadybugDB](https://github.com/LadybugDB/ladybug) (the community fork of Kùzu) on every query benchmarked at 1 thread, and on every scan and multi-hop query at 8. On the real ICIJ Offshore Leaks graph (2M nodes), guided expansion links its sample tasks using 5.4× fewer edges than breadth-first search at the median.
+ramp-graph is also ahead of [LadybugDB](https://github.com/LadybugDB/ladybug) (the community fork of Kùzu) on every query benchmarked, at 1 and 8 threads. On the real ICIJ Offshore Leaks graph (2M nodes), guided expansion links its sample tasks using 5.4× fewer edges than breadth-first search at the median.
 The full scorecard, with the caveats, is in [`docs/spec.md`](docs/spec.md).
 
 ## Quick start

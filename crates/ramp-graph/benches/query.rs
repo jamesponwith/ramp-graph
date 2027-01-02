@@ -29,6 +29,29 @@ fn run(t: &Txn<'_>, patterns: &[String]) -> Result<u64> {
     Ok(total)
 }
 
+/// [`run`] with `patterns` split evenly over `threads` threads, each in its own read txn.
+///
+/// # Errors
+/// Fails on a bad pattern or storage error.
+#[expect(
+    clippy::needless_collect,
+    reason = "collecting starts every thread before the first join"
+)]
+fn run_par(g: &Graph, patterns: &[String], threads: usize) -> Result<u64> {
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = patterns
+            .chunks(patterns.len().div_ceil(threads).max(1))
+            .map(|share| scope.spawn(move || run(&g.read()?, share)))
+            .collect();
+        workers.into_iter().try_fold(0, |total, w| {
+            let n = w
+                .join()
+                .map_err(|_| GraphError::Corrupt("query thread panicked"))??;
+            Ok(total + n)
+        })
+    })
+}
+
 /// Times `f` and prints its result count.
 ///
 /// # Errors
@@ -95,7 +118,7 @@ fn main() -> Result<()> {
     );
 
     let t = g.read()?;
-    bench(&t, n)?;
+    bench(&g, &t, n)?;
     let built = Instant::now();
     let proj = t.projection()?;
     println!(
@@ -104,7 +127,7 @@ fn main() -> Result<()> {
         proj.bytes() >> 20
     );
     println!("-- with projection");
-    bench(&t, n)?;
+    bench(&g, &t, n)?;
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     println!("-- with projection, {threads} threads");
     let patterns = [
@@ -139,12 +162,16 @@ fn main() -> Result<()> {
 ///
 /// # Errors
 /// Fails on storage errors.
-fn bench(t: &Txn<'_>, n: u64) -> Result<()> {
+fn bench(g: &Graph, t: &Txn<'_>, n: u64) -> Result<()> {
     let points: Vec<String> = (0..10_000_u64)
         .map(|i| (i * 104_729) % n)
         .map(|k| format!("n(type=\"node{}\", value=\"{k}\")", k % 5))
         .collect();
     timed("10k point lookups", || run(t, &points))?;
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    timed(&format!("10k point lookups, {threads} threads"), || {
+        run_par(g, &points, threads)
+    })?;
     timed("n(type=\"node3\")", || {
         run(t, &["n(type=\"node3\")".to_owned()])
     })?;
